@@ -128,8 +128,8 @@ function postView(post, viewer) {
   return {
     id: post.id, url: post.url, name: post.name, author: post.authorNick, createdAt: post.createdAt,
     initial: post.authorNick.slice(0, 1).toUpperCase(), ago: Math.max(0, Math.floor((Date.now() - post.createdAt) / 60000)),
-    likes: likes.length, liked: Boolean(viewer && likes.some(x => x.userId === viewer.id)),
-    comments: comments.map(c => ({ id: c.id, url: c.url, author: c.authorNick, createdAt: c.createdAt }))
+    likes: likes.length, liked: Boolean(viewer && likes.some(x => x.userId === viewer.id)), mine: Boolean(viewer && post.authorId === viewer.id),
+    comments: comments.map(c => ({ id: c.id, url: c.url, author: c.authorNick, createdAt: c.createdAt, mine: Boolean(viewer && c.authorId === viewer.id) }))
   };
 }
 
@@ -141,7 +141,7 @@ async function route(req, res) {
     const user = currentUser(req);
     return json(res, 200, { user: user ? safeUser(user) : null });
   }
-  if (req.method === 'POST' && !sameOrigin(req)) return json(res, 403, { error: 'Cross-origin sorğu rədd edildi.' });
+  if ((req.method === 'POST' || req.method === 'DELETE') && !sameOrigin(req)) return json(res, 403, { error: 'Cross-origin sorğu rədd edildi.' });
 
   if (req.method === 'POST' && pathname === '/api/register') {
     if (!takeRate(req, 'register', 8, 60 * 60 * 1000)) return json(res, 429, { error: 'Çox cəhd edildi. Sonra yenidən yoxla.' });
@@ -199,6 +199,18 @@ async function route(req, res) {
     return json(res, 201, { post: postView(post, user) });
   }
 
+  const postDeleteMatch = pathname.match(/^\/api\/posts\/([a-f0-9-]+)$/i);
+  if (req.method === 'DELETE' && postDeleteMatch) {
+    const user = requireUser(req, res); if (!user) return;
+    const post = db.posts.find(p => p.id === postDeleteMatch[1]);
+    if (!post) return json(res, 404, { error: 'GIF tapılmadı.' });
+    if (post.authorId !== user.id) return json(res, 403, { error: 'Yalnız öz GIF paylaşımını silə bilərsən.' });
+    db.posts = db.posts.filter(p => p.id !== post.id);
+    db.likes = db.likes.filter(l => l.postId !== post.id);
+    db.comments = db.comments.filter(c => c.postId !== post.id);
+    await saveDb(); return json(res, 200, { ok: true });
+  }
+
   const likeMatch = pathname.match(/^\/api\/posts\/([a-f0-9-]+)\/like$/i);
   if (req.method === 'POST' && likeMatch) {
     const user = requireUser(req, res); if (!user) return;
@@ -215,6 +227,16 @@ async function route(req, res) {
     const input = await bodyJson(req); if (!validGifUrl(input.url)) return json(res, 400, { error: 'Rəy üçün GIF seç.' });
     const comment = { id: randomUUID(), postId: post.id, url: input.url, authorId: user.id, authorNick: user.nick, createdAt: Date.now() };
     db.comments.push(comment); await saveDb(); return json(res, 201, { comment: { id: comment.id, url: comment.url, author: user.nick, createdAt: comment.createdAt } });
+  }
+
+  const commentDeleteMatch = pathname.match(/^\/api\/posts\/([a-f0-9-]+)\/comments\/([a-f0-9-]+)$/i);
+  if (req.method === 'DELETE' && commentDeleteMatch) {
+    const user = requireUser(req, res); if (!user) return;
+    const comment = db.comments.find(c => c.id === commentDeleteMatch[2] && c.postId === commentDeleteMatch[1]);
+    if (!comment) return json(res, 404, { error: 'GIF rəyi tapılmadı.' });
+    if (comment.authorId !== user.id) return json(res, 403, { error: 'Yalnız öz GIF rəyini silə bilərsən.' });
+    db.comments = db.comments.filter(c => c.id !== comment.id);
+    await saveDb(); return json(res, 200, { ok: true });
   }
 
   if (req.method === 'POST' && pathname === '/api/uploads/gif') {

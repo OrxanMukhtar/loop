@@ -77,13 +77,12 @@ function validGif(url) {
 }
 async function feed(req, user) {
   const db = sql();
-  const records = await db`SELECT p.id,p.url,p.name,p.created_at,u.nick,COUNT(DISTINCT l.user_id)::int AS likes,BOOL_OR(l.user_id=${user?.id || ''}) AS liked FROM loop_posts p JOIN loop_users u ON u.id=p.author_id LEFT JOIN loop_likes l ON l.post_id=p.id GROUP BY p.id,u.nick ORDER BY p.created_at DESC LIMIT 200`;
-  const output = [];
-  for (const p of records) {
-    const comments = await db`SELECT c.id,c.url,u.nick,c.created_at FROM loop_comments c JOIN loop_users u ON u.id=c.author_id WHERE c.post_id=${p.id} ORDER BY c.created_at ASC`;
-    output.push({ id:p.id,url:p.url,name:p.name,author:p.nick,initial:p.nick.slice(0,1).toUpperCase(),createdAt:Number(p.created_at),ago:Math.max(0,Math.floor((Date.now()-Number(p.created_at))/60000)),likes:Number(p.likes),liked:Boolean(p.liked),comments:comments.map(c=>({id:c.id,url:c.url,author:c.nick,createdAt:Number(c.created_at)})) });
-  }
-  return output;
+  const records = await db`SELECT p.id,p.url,p.name,p.author_id,p.created_at,u.nick,COUNT(DISTINCT l.user_id)::int AS likes,BOOL_OR(l.user_id=${user?.id || ''}) AS liked FROM loop_posts p JOIN loop_users u ON u.id=p.author_id LEFT JOIN loop_likes l ON l.post_id=p.id GROUP BY p.id,u.nick ORDER BY p.created_at DESC LIMIT 200`;
+  if (!records.length) return [];
+  const comments = await db`SELECT c.id,c.post_id,c.url,c.author_id,c.created_at,u.nick FROM loop_comments c JOIN loop_users u ON u.id=c.author_id WHERE c.post_id IN (SELECT id FROM loop_posts ORDER BY created_at DESC LIMIT 200) ORDER BY c.created_at ASC`;
+  const byPost = new Map();
+  for (const c of comments) { if (!byPost.has(c.post_id)) byPost.set(c.post_id, []); byPost.get(c.post_id).push({id:c.id,url:c.url,author:c.nick,createdAt:Number(c.created_at),mine:Boolean(user&&c.author_id===user.id)}); }
+  return records.map(p=>({id:p.id,url:p.url,name:p.name,author:p.nick,initial:p.nick.slice(0,1).toUpperCase(),createdAt:Number(p.created_at),ago:Math.max(0,Math.floor((Date.now()-Number(p.created_at))/60000)),likes:Number(p.likes),liked:Boolean(p.liked),mine:Boolean(user&&p.author_id===user.id),comments:byPost.get(p.id)||[]}));
 }
 async function handler(req, res) {
   try {
@@ -91,7 +90,7 @@ async function handler(req, res) {
     const requestUrl = new URL(req.url, `https://${req.headers.host || 'localhost'}`);
     const path = requestUrl.searchParams.get('path') || requestUrl.pathname.replace(/^\/api/, '') || '/';
     const method = req.method || 'GET';
-    if (method === 'POST' && !originOkay(req)) return send(res, 403, { error: 'Cross-origin sorğu rədd edildi.' });
+    if ((method === 'POST' || method === 'DELETE') && !originOkay(req)) return send(res, 403, { error: 'Cross-origin sorğu rədd edildi.' });
     if (method === 'GET' && path === '/health') return send(res, 200, { ok:true, service:'loop' });
     if (method === 'GET' && path === '/me') return send(res, 200, { user: await getUser(req) });
 
@@ -127,6 +126,13 @@ async function handler(req, res) {
       await sql()`INSERT INTO loop_posts(id,url,name,author_id,created_at) VALUES(${post.id},${post.url},${post.name},${user.id},${post.createdAt})`;
       return send(res,201,{post:{...post,author:user.nick,initial:user.nick.slice(0,1).toUpperCase(),ago:0,likes:0,liked:false,comments:[]}});
     }
+    const postDelete=path.match(/^\/posts\/([a-f0-9-]+)$/i);
+    if(method==='DELETE'&&postDelete){
+      const user=await getUser(req);if(!userRequired(user,res))return;
+      const deleted=await sql()`DELETE FROM loop_posts WHERE id=${postDelete[1]} AND author_id=${user.id} RETURNING id`;
+      if(!deleted.length){const exists=await sql()`SELECT id FROM loop_posts WHERE id=${postDelete[1]} LIMIT 1`;return send(res,exists.length?403:404,{error:exists.length?'Yalnız öz GIF paylaşımını silə bilərsən.':'GIF tapılmadı.'});}
+      return send(res,200,{ok:true});
+    }
     const like = path.match(/^\/posts\/([a-f0-9-]+)\/like$/i);
     if (method==='POST'&&like) {
       const user=await getUser(req);if(!userRequired(user,res))return;
@@ -137,6 +143,15 @@ async function handler(req, res) {
     }
     const comment=path.match(/^\/posts\/([a-f0-9-]+)\/comments$/i);
     if(method==='POST'&&comment){const user=await getUser(req);if(!userRequired(user,res))return;const postId=comment[1],input=await readJson(req);if(!validGif(input.url))return send(res,400,{error:'Rəy üçün GIF seç.'});const exists=await sql()`SELECT id FROM loop_posts WHERE id=${postId} LIMIT 1`;if(!exists.length)return send(res,404,{error:'GIF tapılmadı.'});const item={id:randomUUID(),url:input.url,createdAt:Date.now()};await sql()`INSERT INTO loop_comments(id,post_id,url,author_id,created_at) VALUES(${item.id},${postId},${item.url},${user.id},${item.createdAt})`;return send(res,201,{comment:{...item,author:user.nick}});}
+    const commentDelete=path.match(/^\/posts\/([a-f0-9-]+)\/comments\/([a-f0-9-]+)$/i);
+    if(method==='DELETE'&&commentDelete){
+      const user=await getUser(req);if(!userRequired(user,res))return;
+      const found=await sql()`SELECT author_id FROM loop_comments WHERE id=${commentDelete[2]} AND post_id=${commentDelete[1]} LIMIT 1`;
+      if(!found.length)return send(res,404,{error:'GIF rəyi tapılmadı.'});
+      if(found[0].author_id!==user.id)return send(res,403,{error:'Yalnız öz GIF rəyini silə bilərsən.'});
+      await sql()`DELETE FROM loop_comments WHERE id=${commentDelete[2]} AND post_id=${commentDelete[1]}`;
+      return send(res,200,{ok:true});
+    }
     if(method==='POST'&&path==='/uploads/gif'){
       if(!process.env.BLOB_READ_WRITE_TOKEN)return send(res,503,{error:'GIF yaddaşı qoşulmayıb.'});
       const body=await readJson(req);

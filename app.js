@@ -3,6 +3,9 @@ import { upload as uploadBlob } from '@vercel/blob/client';
 const $ = selector => document.querySelector(selector);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 let user = null, posts = [], sortMode = 'time', commentTarget = null, searchTimer, searchPage = 1, lastQuery = '';
+let feedRefreshing = false;
+const feedChannel = 'BroadcastChannel' in window ? new BroadcastChannel('loop-feed') : null;
+if (feedChannel) feedChannel.onmessage = () => refreshFeed();
 let adultMode = localStorage.getItem('loopAdultSearch') === 'true';
 const pickerModal = $('#picker'), searchInput = $('#search'), results = $('#pickerGrid');
 $('#adultMode').checked = adultMode;
@@ -38,12 +41,27 @@ function setUser(next) {
   applyBackground(localStorage.getItem(backgroundKey()));
 }
 function backgroundKey() { return `loopBg:${user?.email || 'guest'}`; }
+function setTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  localStorage.setItem('loopTheme', theme);
+  const dark = theme === 'dark';
+  $('#themeToggle').textContent = dark ? '☀' : '☾';
+  $('#themeToggle').setAttribute('aria-label', dark ? 'İşıqlı rejimə keç' : 'Qaranlıq rejimə keç');
+  $('#themeToggle').title = dark ? 'İşıqlı rejimə keç' : 'Qaranlıq rejimə keç';
+  document.querySelector('meta[name="theme-color"]').content = dark ? '#111927' : '#e3e8eb';
+}
+setTheme(document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light');
+$('#themeToggle').onclick = () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+function announceFeedChange() { feedChannel?.postMessage({ type: 'feed-changed', at: Date.now() }); }
 
 function ageLabel(minutes) {
   if (minutes < 1) return 'indi';
   if (minutes < 60) return `${minutes} dəq əvvəl`;
   if (minutes < 1440) return `${Math.floor(minutes / 60)} saat əvvəl`;
   return `${Math.floor(minutes / 1440)} gün əvvəl`;
+}
+function commentMarkup(comment, postId) {
+  return `<div class="reaction"><img src="${esc(comment.url)}" alt="GIF rəy"><span><b>${esc(comment.author)}</b> GIF ilə reaksiya verdi</span>${comment.mine ? `<button class="delete-comment" data-delete-comment="${esc(comment.id)}" data-post-id="${esc(postId)}" type="button" aria-label="GIF rəyini sil" title="Rəyi sil">×</button>` : ''}</div>`;
 }
 function renderFeed() {
   const list = [...posts];
@@ -56,14 +74,14 @@ function renderFeed() {
     return;
   }
   $('#grid').innerHTML = list.map(post => `<article class="post" data-post="${esc(post.id)}">
-    <div class="post-top"><div class="userpic">${esc(post.initial || post.author.slice(0, 1))}</div><div class="byline"><strong>${esc(post.author)}</strong><small>${ageLabel(post.ago)}</small></div><span class="post-title">${esc(post.name)}</span></div>
+    <div class="post-top"><div class="userpic">${esc(post.initial || post.author.slice(0, 1))}</div><div class="byline"><strong>${esc(post.author)}</strong><small>${ageLabel(post.ago)}</small></div><span class="post-title">${esc(post.name)}</span>${post.mine ? `<button class="delete-control" data-delete-post="${esc(post.id)}" type="button" aria-label="GIF paylaşımını sil">Sil</button>` : ''}</div>
     <div class="media"><img src="${esc(post.url)}" alt="${esc(post.name)} GIF" loading="lazy"></div>
     <div class="actions"><button class="action ${post.liked ? 'liked' : ''}" data-like="${esc(post.id)}" type="button" aria-label="Bəyən">${post.liked ? '♥' : '♡'} &nbsp;${post.likes} like</button><button class="action" data-comment="${esc(post.id)}" type="button">GIF rəy · ${post.comments.length}</button><button class="action" data-share="${esc(post.id)}" type="button">↗ Paylaş</button></div>
-    <div class="thread" id="thread-${esc(post.id)}">${post.comments.length ? post.comments.map(comment => `<div class="reaction"><img src="${esc(comment.url)}" alt="GIF rəy"><span><b>${esc(comment.author)}</b> GIF ilə reaksiya verdi</span></div>`).join('') : '<div class="thread-empty">Hələ GIF rəyi yoxdur.</div>'}<button class="comment-add" data-add-comment="${esc(post.id)}" type="button">＋ GIF ilə rəy bildir</button><button class="upload-comment" data-upload-comment="${esc(post.id)}" type="button">＋ Telefondan GIF</button><input data-file-comment="${esc(post.id)}" type="file" accept="image/gif,.gif" hidden></div>
+    <div class="thread" id="thread-${esc(post.id)}">${post.comments.length ? post.comments.map(comment => commentMarkup(comment, post.id)).join('') : '<div class="thread-empty">Hələ GIF rəyi yoxdur.</div>'}<button class="comment-add" data-add-comment="${esc(post.id)}" type="button">＋ GIF ilə rəy bildir</button><button class="upload-comment" data-upload-comment="${esc(post.id)}" type="button">＋ Telefondan GIF</button><input data-file-comment="${esc(post.id)}" type="file" accept="image/gif,.gif" hidden></div>
   </article>`).join('');
   $('#grid').querySelectorAll('[data-like]').forEach(button => button.onclick = async () => {
     button.disabled = true;
-    try { await request(`/api/posts/${encodeURIComponent(button.dataset.like)}/like`, { method: 'POST' }); await refreshFeed(); }
+    try { await request(`/api/posts/${encodeURIComponent(button.dataset.like)}/like`, { method: 'POST' }); announceFeedChange(); await refreshFeed(); }
     catch (error) { toast(error.message); }
     finally { button.disabled = false; }
   });
@@ -77,13 +95,28 @@ function renderFeed() {
     try {
       const uploaded = await uploadBlob(`loop/${crypto.randomUUID()}.gif`, file, { access: 'public', handleUploadUrl: '/api/uploads/gif' });
       await request(`/api/posts/${encodeURIComponent(input.dataset.fileComment)}/comments`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: uploaded.url }) });
-      await refreshFeed(); toast('Telefon GIF-i rəyə əlavə olundu ✨');
+      announceFeedChange(); await refreshFeed(); toast('Telefon GIF-i rəyə əlavə olundu ✨');
     } catch (error) { toast(error.message); }
   });
   $('#grid').querySelectorAll('[data-share]').forEach(button => button.onclick = () => sharePost(button.dataset.share));
+  $('#grid').querySelectorAll('[data-delete-post]').forEach(button => button.onclick = () => deletePost(button.dataset.deletePost));
+  $('#grid').querySelectorAll('[data-delete-comment]').forEach(button => button.onclick = () => deleteComment(button.dataset.postId, button.dataset.deleteComment));
 }
 async function refreshFeed() {
-  try { const data = await request('/api/feed'); posts = data.posts; renderFeed(); }
+  if (feedRefreshing) return;
+  feedRefreshing = true;
+  try { const data = await request(`/api/feed?_=${Date.now()}`, { cache: 'no-store', headers: { 'Cache-Control': 'no-cache' } }); posts = data.posts; renderFeed(); }
+  catch (error) { toast(error.message); }
+  finally { feedRefreshing = false; }
+}
+async function deletePost(id) {
+  if (!confirm('Bu GIF paylaşımını silmək istəyirsən?')) return;
+  try { await request(`/api/posts/${encodeURIComponent(id)}`, { method: 'DELETE' }); announceFeedChange(); await refreshFeed(); toast('GIF paylaşımı silindi.'); }
+  catch (error) { toast(error.message); }
+}
+async function deleteComment(postId, commentId) {
+  if (!confirm('Bu GIF rəyini silmək istəyirsən?')) return;
+  try { await request(`/api/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}`, { method: 'DELETE' }); announceFeedChange(); await refreshFeed(); toast('GIF rəyi silindi.'); }
   catch (error) { toast(error.message); }
 }
 async function sharePost(id) {
@@ -138,10 +171,10 @@ async function selectGif(gif, query) {
   try {
     if (commentTarget) {
       await request(`/api/posts/${encodeURIComponent(commentTarget)}/comments`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(item) });
-      commentTarget = null; closePicker(); await refreshFeed(); toast('GIF rəy əlavə olundu ✨');
+      commentTarget = null; closePicker(); announceFeedChange(); await refreshFeed(); toast('GIF rəy əlavə olundu ✨');
     } else {
       await request('/api/posts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gif: item }) });
-      closePicker(); await refreshFeed(); toast('GIF otağa göndərildi ✨');
+      closePicker(); announceFeedChange(); await refreshFeed(); toast('GIF otağa göndərildi ✨');
     }
   } catch (error) { toast(error.message); }
 }
@@ -194,4 +227,6 @@ async function boot() {
   if (user) applyBackground(localStorage.getItem(backgroundKey()));
 }
 boot();
-setInterval(() => { if (!document.hidden) refreshFeed(); }, 6000);
+setInterval(() => { if (!document.hidden) refreshFeed(); }, 2500);
+window.addEventListener('focus', () => refreshFeed());
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshFeed(); });
