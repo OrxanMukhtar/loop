@@ -94,15 +94,23 @@ function cleanText(value, max = 160) {
 
 function validGifUrl(value) {
   if (typeof value !== 'string' || value.length > 2048) return false;
-  if (value.startsWith('/uploads/')) return /^\/uploads\/[a-f0-9-]+\.gif$/i.test(value);
+  if (value.startsWith('/uploads/')) return /^\/uploads\/[a-f0-9-]+\.(?:gif|png|jpe?g|webp)$/i.test(value);
   try {
     const url = new URL(value);
-    return url.protocol === 'https:' && [
+    return url.protocol === 'https:' && ([
       'media.gifsnap.com', 'gifsnap.com', 'media.giphy.com', 'media.tenor.com',
       'c.tenor.com', 'media.klipy.com', 'cdn.klipy.com', 'media1.giphy.com',
       'media2.giphy.com', 'media3.giphy.com', 'media4.giphy.com'
-    ].includes(url.hostname);
+    ].includes(url.hostname) || url.hostname.endsWith('.public.blob.vercel-storage.com'));
   } catch { return false; }
+}
+
+function cleanMedia(input) {
+  if (!Array.isArray(input) || input.length > 4) throw Object.assign(new Error('Bir paylaşımda ən çox 4 media ola bilər.'), { status: 400 });
+  return input.map(item => {
+    if (!validGifUrl(item?.url)) throw Object.assign(new Error('Media linki dəstəklənmir.'), { status: 400 });
+    return { type: item.type === 'gif' ? 'gif' : 'image', url: item.url, title: cleanText(item.title, 120) };
+  });
 }
 
 function takeRate(req, key, max, windowMs) {
@@ -126,10 +134,10 @@ function postView(post, viewer) {
   const likes = db.likes.filter(x => x.postId === post.id);
   const comments = db.comments.filter(x => x.postId === post.id).sort((a, b) => a.createdAt - b.createdAt);
   return {
-    id: post.id, url: post.url, name: post.name, author: post.authorNick, createdAt: post.createdAt,
+    id: post.id, url: post.url, name: post.name, body: post.body || '', media: Array.isArray(post.media) ? post.media : (post.url ? [{ type: 'gif', url: post.url, title: post.name }] : []), author: post.authorNick, createdAt: post.createdAt,
     initial: post.authorNick.slice(0, 1).toUpperCase(), ago: Math.max(0, Math.floor((Date.now() - post.createdAt) / 60000)),
     likes: likes.length, liked: Boolean(viewer && likes.some(x => x.userId === viewer.id)), mine: Boolean(viewer && post.authorId === viewer.id),
-    comments: comments.map(c => ({ id: c.id, url: c.url, author: c.authorNick, createdAt: c.createdAt, mine: Boolean(viewer && c.authorId === viewer.id) }))
+    comments: comments.map(c => ({ id: c.id, url: c.url, body: c.body || '', media: Array.isArray(c.media) ? c.media : (c.url ? [{ type: 'gif', url: c.url }] : []), author: c.authorNick, createdAt: c.createdAt, mine: Boolean(viewer && c.authorId === viewer.id) }))
   };
 }
 
@@ -192,9 +200,9 @@ async function route(req, res) {
   if (req.method === 'POST' && pathname === '/api/posts') {
     const user = requireUser(req, res); if (!user) return;
     const input = await bodyJson(req);
-    const gif = input.gif || {};
-    if (!validGifUrl(gif.url)) return json(res, 400, { error: 'GIF linki dəstəklənmir.' });
-    const post = { id: randomUUID(), url: gif.url, name: cleanText(gif.title || 'GIF', 120) || 'GIF', authorId: user.id, authorNick: user.nick, createdAt: Date.now() };
+    const body = cleanText(input.body, 3000), media = cleanMedia(input.media || []);
+    if (!body && !media.length) return json(res, 400, { error: 'Mətn, foto və ya GIF əlavə et.' });
+    const post = { id: randomUUID(), url: media[0]?.url || '', name: media[0]?.title || 'Paylaşım', body, media, authorId: user.id, authorNick: user.nick, createdAt: Date.now() };
     db.posts.push(post); await saveDb();
     return json(res, 201, { post: postView(post, user) });
   }
@@ -224,9 +232,10 @@ async function route(req, res) {
   if (req.method === 'POST' && commentMatch) {
     const user = requireUser(req, res); if (!user) return;
     const post = db.posts.find(p => p.id === commentMatch[1]); if (!post) return json(res, 404, { error: 'GIF tapılmadı.' });
-    const input = await bodyJson(req); if (!validGifUrl(input.url)) return json(res, 400, { error: 'Rəy üçün GIF seç.' });
-    const comment = { id: randomUUID(), postId: post.id, url: input.url, authorId: user.id, authorNick: user.nick, createdAt: Date.now() };
-    db.comments.push(comment); await saveDb(); return json(res, 201, { comment: { id: comment.id, url: comment.url, author: user.nick, createdAt: comment.createdAt } });
+    const input = await bodyJson(req), body = cleanText(input.body, 2000), media = cleanMedia(input.media || []);
+    if (!body && !media.length) return json(res, 400, { error: 'Rəy üçün mətn, foto və ya GIF əlavə et.' });
+    const comment = { id: randomUUID(), postId: post.id, url: media[0]?.url || '', body, media, authorId: user.id, authorNick: user.nick, createdAt: Date.now() };
+    db.comments.push(comment); await saveDb(); return json(res, 201, { comment: { id: comment.id, url: comment.url, body: comment.body, media: comment.media, author: user.nick, createdAt: comment.createdAt } });
   }
 
   const commentDeleteMatch = pathname.match(/^\/api\/posts\/([a-f0-9-]+)\/comments\/([a-f0-9-]+)$/i);
@@ -239,23 +248,29 @@ async function route(req, res) {
     await saveDb(); return json(res, 200, { ok: true });
   }
 
-  if (req.method === 'POST' && pathname === '/api/uploads/gif') {
+  if (req.method === 'POST' && pathname === '/api/uploads/media') {
     const user = requireUser(req, res); if (!user) return;
     if (!takeRate(req, `upload:${user.id}`, 30, 60 * 60 * 1000)) return json(res, 429, { error: 'Çox GIF yükləndi. Sonra yenidən yoxla.' });
     const type = String(req.headers['content-type'] || '').split(';')[0].toLowerCase();
-    if (type !== 'image/gif') return json(res, 415, { error: 'Yalnız GIF faylı qəbul edilir.' });
+    const extensions = { 'image/gif': 'gif', 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
+    if (!extensions[type]) return json(res, 415, { error: 'GIF, PNG, JPG və WebP faylları qəbul edilir.' });
     const bytes = await bodyBuffer(req, maxUploadBytes);
-    if (bytes.length < 6 || !['GIF87a', 'GIF89a'].includes(bytes.subarray(0, 6).toString('ascii'))) return json(res, 415, { error: 'Fayl düzgün GIF deyil.' });
-    const filename = `${randomUUID()}.gif`;
+    const signatureOk = type === 'image/gif' ? ['GIF87a', 'GIF89a'].includes(bytes.subarray(0, 6).toString('ascii'))
+      : type === 'image/png' ? bytes.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10]))
+      : type === 'image/jpeg' ? bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff
+      : bytes.subarray(0, 4).toString('ascii') === 'RIFF' && bytes.subarray(8, 12).toString('ascii') === 'WEBP';
+    if (!signatureOk) return json(res, 415, { error: 'Fayl formatı düzgün deyil.' });
+    const filename = `${randomUUID()}.${extensions[type]}`;
     await writeFile(path.join(uploadDir, filename), bytes, { flag: 'wx' });
     return json(res, 201, { url: `/uploads/${filename}` });
   }
 
   if (req.method === 'GET' && pathname.startsWith('/uploads/')) {
     const name = pathname.slice('/uploads/'.length);
-    if (!/^[a-f0-9-]+\.gif$/i.test(name)) return json(res, 404, { error: 'Fayl tapılmadı.' });
+    if (!/^[a-f0-9-]+\.(?:gif|png|jpe?g|webp)$/i.test(name)) return json(res, 404, { error: 'Fayl tapılmadı.' });
     const file = path.join(uploadDir, name);
-    try { await stat(file); res.writeHead(200, { 'Content-Type': 'image/gif', 'Cache-Control': 'public, max-age=31536000, immutable', 'X-Content-Type-Options': 'nosniff' }); return res.end(await readFile(file)); }
+    const mime = name.endsWith('.png') ? 'image/png' : name.endsWith('.webp') ? 'image/webp' : name.endsWith('.jpg') || name.endsWith('.jpeg') ? 'image/jpeg' : 'image/gif';
+    try { await stat(file); res.writeHead(200, { 'Content-Type': mime, 'Cache-Control': 'public, max-age=31536000, immutable', 'X-Content-Type-Options': 'nosniff' }); return res.end(await readFile(file)); }
     catch { return json(res, 404, { error: 'Fayl tapılmadı.' }); }
   }
 

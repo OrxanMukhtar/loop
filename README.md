@@ -1,4 +1,4 @@
-# LOOP GIF otağı
+# LOOP — sosial paylaşım axını
 
 ## Başlatmaq
 
@@ -22,10 +22,11 @@ Sonra `http://localhost:3000` ünvanını aç.
 
 - Qeydiyyat, PIN hash-i və profil məlumatları `data/loop.json` faylında saxlanır.
 - PIN-lər `scrypt` ilə salt olunaraq hash edilir.
-- Paylaşımlar, like-lar və GIF rəyləri serverdə hamı üçün ortaq saxlanır.
-- Telefondan yüklənən GIF-lər `data/uploads/` qovluğunda qalır (20 MB-a qədər).
+- Mətn, foto və GIF paylaşımı, bəyənmələr və media ilə şərhlər serverdə hamı üçün ortaq saxlanır.
+- Paylaşım və şərhlərdə 4 media elementinədək əlavə etmək olar; yüklənən fayl 20 MB-a qədər ola bilər.
+- Yerli serverdə şəkillər və GIF-lər `data/uploads/` qovluğunda saxlanır. Vercel-də media Blob yaddaşına yüklənir.
 - Session cookie `HttpOnly` və `SameSite=Lax`-dır; production-da `Secure` avtomatik aktivləşir.
 
 ## Hamıya açmaq
 
-Docker image-i HTTPS və davamlı disk verən Node/Docker hosta yerləşdir. `NODE_ENV=production` saxla, davamlı volume-u `/data`-ya bağla. Bu halda açıq qeydiyyat, paylaşım, like və GIF rəyləri bütün ziyarətçilər üçün ortaq olur. Tək server instansı nəzərdə tutulub; bir neçə instans üçün ortaq SQL bazası və obyekt storage adapteri lazımdır.
+Docker image-i HTTPS və davamlı disk verən Node/Docker hosta yerləşdir. `NODE_ENV=production` saxla, davamlı volume-u `/data`-ya bağla. Bu halda açıq qeydiyyat, paylaşım, like və media ilə şərhlər bütün ziyarətçilər üçün ortaq olur. Tək server instansı nəzərdə tutulub; bir neçə instans üçün ortaq SQL bazası və obyekt storage adapteri lazımdır.

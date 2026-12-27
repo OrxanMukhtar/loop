@@ -2,13 +2,14 @@ import { upload as uploadBlob } from '@vercel/blob/client';
 
 const $ = selector => document.querySelector(selector);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-let user = null, posts = [], sortMode = 'time', commentTarget = null, searchTimer, searchPage = 1, lastQuery = '', searchController = null, searchSequence = 0;
+let user = null, posts = [], sortMode = 'time', composerTarget = null, searchTimer, lastQuery = '', searchController = null, searchSequence = 0, draftMedia = [], pickerFromComposer = false;
 let feedRefreshing = false;
 const openThreads = new Set();
 const gifSearchCache = new Map();
 const feedChannel = 'BroadcastChannel' in window ? new BroadcastChannel('loop-feed') : null;
 if (feedChannel) feedChannel.onmessage = () => refreshFeed();
 const pickerModal = $('#picker'), searchInput = $('#search'), results = $('#pickerGrid');
+const composerModal = $('#composer'), composerText = $('#composerText'), composerMedia = $('#composerMedia');
 
 async function request(url, options = {}) {
   const response = await fetch(url, { credentials: 'same-origin', ...options });
@@ -60,8 +61,12 @@ function ageLabel(minutes) {
   if (minutes < 1440) return `${Math.floor(minutes / 60)} saat əvvəl`;
   return `${Math.floor(minutes / 1440)} gün əvvəl`;
 }
+function mediaMarkup(media, kind = 'post') {
+  if (!media?.length) return '';
+  return `<div class="${kind}-media ${media.length > 1 ? 'multi-media' : ''}">${media.map(item => `<div class="${kind}-media-item ${item.type === 'gif' ? 'is-gif' : 'is-photo'}"><img src="${esc(item.url)}" alt="${esc(item.title || (item.type === 'gif' ? 'GIF' : 'Foto'))}" loading="lazy"></div>`).join('')}</div>`;
+}
 function commentMarkup(comment, postId) {
-  return `<div class="reaction"><img src="${esc(comment.url)}" alt="GIF rəy"><span><b>${esc(comment.author)}</b> GIF ilə reaksiya verdi</span>${comment.mine ? `<button class="delete-comment" data-delete-comment="${esc(comment.id)}" data-post-id="${esc(postId)}" type="button" aria-label="GIF rəyini sil" title="Rəyi sil">×</button>` : ''}</div>`;
+  return `<div class="reaction"><div class="reaction-content"><div class="reaction-byline"><b>${esc(comment.author)}</b><small>${ageLabel(Math.max(0, Math.floor((Date.now() - comment.createdAt) / 60000)))}</small></div>${comment.body ? `<p class="comment-body">${esc(comment.body)}</p>` : ''}${mediaMarkup(comment.media, 'comment')}</div>${comment.mine ? `<button class="delete-comment" data-delete-comment="${esc(comment.id)}" data-post-id="${esc(postId)}" type="button" aria-label="Şərhi sil" title="Şərhi sil">×</button>` : ''}</div>`;
 }
 function renderFeed() {
   document.querySelectorAll('.thread.open').forEach(thread => openThreads.add(thread.id.slice('thread-'.length)));
@@ -69,16 +74,16 @@ function renderFeed() {
   if (sortMode === 'name') list.sort((a, b) => a.author.localeCompare(b.author, 'az'));
   if (sortMode === 'likes') list.sort((a, b) => b.likes - a.likes);
   if (sortMode === 'time') list.sort((a, b) => b.createdAt - a.createdAt);
-  $('#postCount').textContent = `${list.length} GIF`;
+  $('#postCount').textContent = `${list.length} paylaşım`;
   if (!list.length) {
     $('#grid').innerHTML = '<div class="empty"><b>Axın hələ sakitdir ✨</b>İlk GIF-i sən paylaş.</div>';
     return;
   }
   $('#grid').innerHTML = list.map(post => `<article class="post" data-post="${esc(post.id)}">
-    <div class="post-top"><div class="userpic">${esc(post.initial || post.author.slice(0, 1))}</div><div class="byline"><strong>${esc(post.author)}</strong><small>${ageLabel(post.ago)}</small></div><span class="post-title">${esc(post.name)}</span>${post.mine ? `<button class="delete-control" data-delete-post="${esc(post.id)}" type="button" aria-label="GIF paylaşımını sil">Sil</button>` : ''}</div>
-    <div class="media"><img src="${esc(post.url)}" alt="${esc(post.name)} GIF" loading="lazy"></div>
-    <div class="actions"><button class="action ${post.liked ? 'liked' : ''}" data-like="${esc(post.id)}" type="button" aria-label="Bəyən">${post.liked ? '♥' : '♡'} &nbsp;${post.likes} like</button><button class="action" data-comment="${esc(post.id)}" type="button">GIF rəy · ${post.comments.length}</button><button class="action" data-share="${esc(post.id)}" type="button">↗ Paylaş</button></div>
-    <div class="thread" id="thread-${esc(post.id)}">${post.comments.length ? post.comments.map(comment => commentMarkup(comment, post.id)).join('') : '<div class="thread-empty">Hələ GIF rəyi yoxdur.</div>'}<button class="comment-add" data-add-comment="${esc(post.id)}" type="button">＋ GIF ilə rəy bildir</button><button class="upload-comment" data-upload-comment="${esc(post.id)}" type="button">＋ Telefondan GIF</button><input data-file-comment="${esc(post.id)}" type="file" accept="image/gif,.gif" hidden></div>
+    <div class="post-top"><div class="userpic">${esc(post.initial || post.author.slice(0, 1))}</div><div class="byline"><strong>${esc(post.author)}</strong><small>${ageLabel(post.ago)}</small></div>${post.mine ? `<button class="delete-control" data-delete-post="${esc(post.id)}" type="button" aria-label="Paylaşımı sil">Sil</button>` : ''}</div>
+    ${post.body ? `<p class="post-body">${esc(post.body)}</p>` : ''}${mediaMarkup(post.media, 'post')}
+    <div class="actions"><button class="action ${post.liked ? 'liked' : ''}" data-like="${esc(post.id)}" type="button" aria-label="Bəyən">${post.liked ? '♥' : '♡'} &nbsp;${post.likes} bəyənmə</button><button class="action" data-comment="${esc(post.id)}" type="button">Şərhlər · ${post.comments.length}</button><button class="action" data-share="${esc(post.id)}" type="button">↗ Paylaş</button></div>
+    <div class="thread" id="thread-${esc(post.id)}">${post.comments.length ? post.comments.map(comment => commentMarkup(comment, post.id)).join('') : '<div class="thread-empty">Hələ şərh yoxdur.</div>'}<button class="comment-add" data-add-comment="${esc(post.id)}" type="button">＋ Şərh yaz</button></div>
   </article>`).join('');
   $('#grid').querySelectorAll('[data-like]').forEach(button => button.onclick = async () => {
     button.disabled = true;
@@ -92,18 +97,7 @@ function renderFeed() {
     const isOpen = thread.classList.toggle('open');
     if (isOpen) openThreads.add(id); else openThreads.delete(id);
   });
-  $('#grid').querySelectorAll('[data-add-comment]').forEach(button => button.onclick = () => { commentTarget = button.dataset.addComment; openPicker({ preserveCommentTarget: true }); });
-  $('#grid').querySelectorAll('[data-upload-comment]').forEach(button => button.onclick = () => $(`[data-file-comment="${CSS.escape(button.dataset.uploadComment)}"]`).click());
-  $('#grid').querySelectorAll('[data-file-comment]').forEach(input => input.onchange = async () => {
-    const file = input.files?.[0]; input.value = ''; if (!file) return;
-    if (file.type !== 'image/gif' && !file.name.toLowerCase().endsWith('.gif')) return toast('Yalnız GIF faylı seç.');
-    if (file.size > 20 * 1024 * 1024) return toast('GIF 20 MB-dan kiçik olmalıdır.');
-    try {
-      const uploaded = await uploadBlob(`loop/${crypto.randomUUID()}.gif`, file, { access: 'public', handleUploadUrl: '/api/uploads/gif' });
-      await request(`/api/posts/${encodeURIComponent(input.dataset.fileComment)}/comments`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: uploaded.url }) });
-      announceFeedChange(); await refreshFeed(); toast('Telefon GIF-i rəyə əlavə olundu ✨');
-    } catch (error) { toast(error.message); }
-  });
+  $('#grid').querySelectorAll('[data-add-comment]').forEach(button => button.onclick = () => openComposer(button.dataset.addComment));
   $('#grid').querySelectorAll('[data-share]').forEach(button => button.onclick = () => sharePost(button.dataset.share));
   $('#grid').querySelectorAll('[data-delete-post]').forEach(button => button.onclick = () => deletePost(button.dataset.deletePost));
   $('#grid').querySelectorAll('[data-delete-comment]').forEach(button => button.onclick = () => deleteComment(button.dataset.postId, button.dataset.deleteComment));
@@ -116,13 +110,13 @@ async function refreshFeed() {
   finally { feedRefreshing = false; }
 }
 async function deletePost(id) {
-  if (!confirm('Bu GIF paylaşımını silmək istəyirsən?')) return;
-  try { await request(`/api/posts/${encodeURIComponent(id)}`, { method: 'DELETE' }); announceFeedChange(); await refreshFeed(); toast('GIF paylaşımı silindi.'); }
+  if (!confirm('Bu paylaşımı silmək istəyirsən?')) return;
+  try { await request(`/api/posts/${encodeURIComponent(id)}`, { method: 'DELETE' }); announceFeedChange(); await refreshFeed(); toast('Paylaşım silindi.'); }
   catch (error) { toast(error.message); }
 }
 async function deleteComment(postId, commentId) {
-  if (!confirm('Bu GIF rəyini silmək istəyirsən?')) return;
-  try { await request(`/api/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}`, { method: 'DELETE' }); announceFeedChange(); await refreshFeed(); toast('GIF rəyi silindi.'); }
+  if (!confirm('Bu şərhi silmək istəyirsən?')) return;
+  try { await request(`/api/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}`, { method: 'DELETE' }); announceFeedChange(); await refreshFeed(); toast('Şərh silindi.'); }
   catch (error) { toast(error.message); }
 }
 async function sharePost(id) {
@@ -193,27 +187,32 @@ async function searchGifs(query, reset = true) {
   } catch (error) { if (error.name !== 'AbortError' && sequence === searchSequence) $('#apiHint').textContent = error.message; }
 }
 async function selectGif(gif, query) {
-  const item = { url: gif.url, title: gif.title || query };
-  try {
-    if (commentTarget) {
-      await request(`/api/posts/${encodeURIComponent(commentTarget)}/comments`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(item) });
-      commentTarget = null; closePicker(); announceFeedChange(); await refreshFeed(); toast('GIF rəy əlavə olundu ✨');
-    } else {
-      await request('/api/posts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gif: item }) });
-      closePicker(); announceFeedChange(); await refreshFeed(); toast('GIF otağa göndərildi ✨');
-    }
-  } catch (error) { toast(error.message); }
+  if (draftMedia.length >= 4) return toast('Bir paylaşımda ən çox 4 media əlavə edə bilərsən.');
+  draftMedia.push({ type: 'gif', url: gif.url, title: gif.title || query });
+  closePicker(false); showComposer(); renderDraftMedia(); toast('GIF əlavə olundu. Paylaşımı tamamlaya bilərsən.');
 }
-function openPicker(options = {}) {
+function showComposer() { pickerFromComposer = false; composerModal.classList.remove('hidden'); composerText.focus(); }
+function openComposer(postId = null) {
   if (!user) return showAuth('login');
-  if (!options.preserveCommentTarget) commentTarget = null;
-  searchInput.value = ''; results.innerHTML = ''; $('#apiHint').textContent = 'Mövzu yaz və GIF seç.'; $('#moreGifs').style.display = 'none'; pickerModal.classList.remove('hidden'); searchInput.focus();
+  composerTarget = postId; draftMedia = []; composerText.value = ''; renderDraftMedia();
+  $('#composerTitle').textContent = postId ? 'Şərh yaz' : 'Yeni paylaşım';
+  composerText.placeholder = postId ? 'Bu paylaşım haqqında nə düşünürsən?' : 'Nə yenilik var?';
+  $('#composerSubmit').textContent = postId ? 'Şərhi göndər' : 'Paylaş';
+  composerModal.classList.remove('hidden'); composerText.focus();
 }
-function closePicker() { pickerModal.classList.add('hidden'); commentTarget = null; searchController?.abort(); }
-$('#openPicker').onclick = $('#topSend').onclick = openPicker;
-$('#emojiBtn').onclick = openPicker;
-$('#closePicker').onclick = closePicker;
+function closeComposer() { composerModal.classList.add('hidden'); draftMedia = []; composerTarget = null; composerText.value = ''; renderDraftMedia(); }
+function openPicker() {
+  if (!user) return showAuth('login');
+  pickerFromComposer = true; composerModal.classList.add('hidden'); searchInput.value = ''; results.innerHTML = ''; $('#apiHint').textContent = 'Mövzu yaz və GIF seç.'; $('#moreGifs').style.display = 'none'; pickerModal.classList.remove('hidden'); searchInput.focus();
+}
+function closePicker(restoreComposer = true) { pickerModal.classList.add('hidden'); searchController?.abort(); if (restoreComposer && pickerFromComposer) showComposer(); else pickerFromComposer = false; }
+$('#openPicker').onclick = $('#topSend').onclick = () => openComposer();
+$('#emojiBtn').onclick = () => openComposer();
+$('#closePicker').onclick = () => closePicker();
+$('#closeComposer').onclick = closeComposer;
+$('#composerGif').onclick = openPicker;
 pickerModal.onclick = event => { if (event.target === pickerModal) closePicker(); };
+composerModal.onclick = event => { if (event.target === composerModal) closeComposer(); };
 $('#topics').querySelectorAll('[data-topic]').forEach(button => button.onclick = () => { searchInput.value = button.dataset.topic; searchGifs(button.dataset.topic, true); });
 searchInput.oninput = () => {
   clearTimeout(searchTimer); const query = searchInput.value.trim();
@@ -223,6 +222,48 @@ searchInput.oninput = () => {
   searchTimer = setTimeout(() => searchGifs(query, true), 90);
 };
 $('#moreGifs').onclick = () => { if (searchPage) searchGifs(lastQuery, false); };
+composerMedia.onclick = event => {
+  const button = event.target.closest('[data-remove-draft]'); if (!button) return;
+  draftMedia.splice(Number(button.dataset.removeDraft), 1); renderDraftMedia();
+};
+function renderDraftMedia() {
+  composerMedia.innerHTML = draftMedia.map((item, index) => `<div class="draft-item"><img src="${esc(item.url)}" alt="${esc(item.title || 'Əlavə edilmiş media')}"><span>${item.type === 'gif' ? 'GIF' : 'Foto'}</span><button type="button" data-remove-draft="${index}" aria-label="Medianı sil">×</button></div>`).join('');
+  $('#composerCount').textContent = `${draftMedia.length}/4 media`;
+}
+async function uploadMediaFile(file) {
+  if (!['image/gif','image/jpeg','image/png','image/webp'].includes(file.type)) throw new Error('GIF, JPG, PNG və WebP faylları dəstəklənir.');
+  if (file.size > 20 * 1024 * 1024) throw new Error('Media 20 MB-dan kiçik olmalıdır.');
+  const ext = file.type === 'image/jpeg' ? 'jpg' : file.type.split('/')[1];
+  let url;
+  if (['localhost','127.0.0.1'].includes(location.hostname)) {
+    const response = await fetch('/api/uploads/media', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': file.type }, body: file });
+    const data = await response.json(); if (!response.ok) throw new Error(data.error || 'Media yüklənmədi.'); url = data.url;
+  } else {
+    const uploaded = await uploadBlob(`loop/${crypto.randomUUID()}.${ext}`, file, { access: 'public', handleUploadUrl: '/api/uploads/gif' }); url = uploaded.url;
+  }
+  return { type: file.type === 'image/gif' ? 'gif' : 'image', url, title: file.name.slice(0,120) };
+}
+$('#composerFiles').onchange = async event => {
+  const files = [...event.target.files]; event.target.value = '';
+  if (draftMedia.length + files.length > 4) return toast('Bir paylaşımda ən çox 4 media əlavə edə bilərsən.');
+  const button = $('#composerPhotos'); button.disabled = true; button.textContent = 'Yüklənir…';
+  try { for (const file of files) draftMedia.push(await uploadMediaFile(file)); renderDraftMedia(); }
+  catch (error) { toast(error.message); }
+  finally { button.disabled = false; button.textContent = '＋ Foto'; }
+};
+$('#composerForm').onsubmit = async event => {
+  event.preventDefault();
+  const body = composerText.value.trim();
+  if (!body && !draftMedia.length) return toast('Mətn yaz və ya foto/GIF əlavə et.');
+  const target = composerTarget, submit = $('#composerSubmit'); submit.disabled = true;
+  try {
+    const payload = { body, media: draftMedia };
+    if (target) await request(`/api/posts/${encodeURIComponent(target)}/comments`, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload) });
+    else await request('/api/posts', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload) });
+    announceFeedChange(); closeComposer(); await refreshFeed(); toast(target ? 'Şərh əlavə olundu ✨' : 'Paylaşım əlavə olundu ✨');
+  } catch (error) { toast(error.message); }
+  finally { submit.disabled = false; }
+};
 document.querySelectorAll('[data-sort]').forEach(button => button.onclick = () => {
   sortMode = button.dataset.sort; document.querySelectorAll('[data-sort]').forEach(item => item.classList.toggle('active', item === button)); renderFeed();
 });
