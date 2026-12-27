@@ -2,13 +2,13 @@ import { upload as uploadBlob } from '@vercel/blob/client';
 
 const $ = selector => document.querySelector(selector);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-let user = null, posts = [], sortMode = 'time', commentTarget = null, searchTimer, searchPage = 1, lastQuery = '';
+let user = null, posts = [], sortMode = 'time', commentTarget = null, searchTimer, searchPage = 1, lastQuery = '', searchController = null, searchSequence = 0;
 let feedRefreshing = false;
+const openThreads = new Set();
+const gifSearchCache = new Map();
 const feedChannel = 'BroadcastChannel' in window ? new BroadcastChannel('loop-feed') : null;
 if (feedChannel) feedChannel.onmessage = () => refreshFeed();
-let adultMode = localStorage.getItem('loopAdultSearch') === 'true';
 const pickerModal = $('#picker'), searchInput = $('#search'), results = $('#pickerGrid');
-$('#adultMode').checked = adultMode;
 
 async function request(url, options = {}) {
   const response = await fetch(url, { credentials: 'same-origin', ...options });
@@ -64,6 +64,7 @@ function commentMarkup(comment, postId) {
   return `<div class="reaction"><img src="${esc(comment.url)}" alt="GIF rəy"><span><b>${esc(comment.author)}</b> GIF ilə reaksiya verdi</span>${comment.mine ? `<button class="delete-comment" data-delete-comment="${esc(comment.id)}" data-post-id="${esc(postId)}" type="button" aria-label="GIF rəyini sil" title="Rəyi sil">×</button>` : ''}</div>`;
 }
 function renderFeed() {
+  document.querySelectorAll('.thread.open').forEach(thread => openThreads.add(thread.id.slice('thread-'.length)));
   const list = [...posts];
   if (sortMode === 'name') list.sort((a, b) => a.author.localeCompare(b.author, 'az'));
   if (sortMode === 'likes') list.sort((a, b) => b.likes - a.likes);
@@ -85,8 +86,13 @@ function renderFeed() {
     catch (error) { toast(error.message); }
     finally { button.disabled = false; }
   });
-  $('#grid').querySelectorAll('[data-comment]').forEach(button => button.onclick = () => $('#thread-' + CSS.escape(button.dataset.comment)).classList.toggle('open'));
-  $('#grid').querySelectorAll('[data-add-comment]').forEach(button => button.onclick = () => { commentTarget = button.dataset.addComment; openPicker(); });
+  $('#grid').querySelectorAll('.thread').forEach(thread => { if (openThreads.has(thread.id.slice('thread-'.length))) thread.classList.add('open'); });
+  $('#grid').querySelectorAll('[data-comment]').forEach(button => button.onclick = () => {
+    const id = button.dataset.comment, thread = $('#thread-' + CSS.escape(id));
+    const isOpen = thread.classList.toggle('open');
+    if (isOpen) openThreads.add(id); else openThreads.delete(id);
+  });
+  $('#grid').querySelectorAll('[data-add-comment]').forEach(button => button.onclick = () => { commentTarget = button.dataset.addComment; openPicker({ preserveCommentTarget: true }); });
   $('#grid').querySelectorAll('[data-upload-comment]').forEach(button => button.onclick = () => $(`[data-file-comment="${CSS.escape(button.dataset.uploadComment)}"]`).click());
   $('#grid').querySelectorAll('[data-file-comment]').forEach(input => input.onchange = async () => {
     const file = input.files?.[0]; input.value = ''; if (!file) return;
@@ -148,23 +154,43 @@ $('#profile').onclick = async () => {
 
 const topicNames = ['Gülməli', 'Pişik', 'Sevinc', 'Futbol', 'Salam', 'Sevgi', 'Rəqs', 'Təəccüb'];
 $('#topics').innerHTML = topicNames.map(topic => `<button class="topic" type="button" data-topic="${esc(topic)}">${esc(topic)}</button>`).join('');
+function libraryName(gif) {
+  const ref = `${gif.url || ''} ${gif.content_id || ''}`.toLowerCase();
+  if (ref.includes('giphy_') || ref.includes('giphy:')) return 'GIPHY';
+  if (ref.includes('klipy_') || ref.includes('klipy:')) return 'KLIPY';
+  return 'TENOR';
+}
 async function searchGifs(query, reset = true) {
   if (reset) { searchPage = 1; results.innerHTML = ''; }
-  lastQuery = query; $('#apiHint').textContent = adultMode ? '18+ mövzulu GIF-lər axtarılır…' : 'GIF-lər axtarılır…'; $('#moreGifs').style.display = 'none';
+  lastQuery = query; $('#apiHint').textContent = 'GIF-lər axtarılır…'; $('#moreGifs').style.display = 'none';
+  const sequence = ++searchSequence;
+  searchController?.abort();
+  const controller = new AbortController(); searchController = controller;
   try {
-    const apiQuery = adultMode ? `${query} nsfw` : query;
-    const endpoint = new URL('https://gifsnap.com/api/v1/gifs/search'); endpoint.search = new URLSearchParams({ q: apiQuery, page: String(searchPage), limit: '24' });
-    const response = await fetch(endpoint); if (!response.ok) throw new Error('GIF axtarışı alınmadı.');
-    const data = await response.json();
+    const page = searchPage;
+    const cacheKey = `${query.toLocaleLowerCase()}|${page}`;
+    let data = gifSearchCache.get(cacheKey);
+    if (!data) {
+      const endpoint = new URL('https://gifsnap.com/api/v1/gifs/search');
+      endpoint.search = new URLSearchParams({ q: query, page: String(page), limit: '36' });
+      const response = await fetch(endpoint, { signal: controller.signal });
+      if (!response.ok) throw new Error('GIF axtarışı alınmadı.');
+      data = await response.json();
+      if (gifSearchCache.size > 90) gifSearchCache.clear();
+      gifSearchCache.set(cacheKey, data);
+    }
+    if (sequence !== searchSequence || controller.signal.aborted) return;
     if (reset && !data.data?.length) results.innerHTML = '<div class="empty">Bu mövzuda GIF tapılmadı. Başqa söz yoxla.</div>';
     for (const gif of data.data || []) {
-      const button = document.createElement('button'); button.className = 'pick'; button.type = 'button'; button.title = gif.title || query;
-      const image = document.createElement('img'); image.src = gif.animated_preview?.url || gif.url; image.alt = gif.title || query; button.append(image);
+      if (!gif.url || results.querySelector(`[data-gif-url="${CSS.escape(gif.url)}"]`)) continue;
+      const button = document.createElement('button'); button.className = 'pick'; button.type = 'button'; button.title = `${gif.title || query} · ${libraryName(gif)}`; button.dataset.gifUrl = gif.url;
+      const image = document.createElement('img'); image.src = gif.animated_preview?.url || gif.preview_url || gif.url; image.alt = gif.title || query; image.loading = 'lazy'; button.append(image);
+      const source = document.createElement('span'); source.className = 'pick-source'; source.textContent = libraryName(gif); button.append(source);
       button.onclick = () => selectGif(gif, query); results.append(button);
     }
     searchPage = data.pagination?.next_page || 0; $('#moreGifs').style.display = data.pagination?.has_next ? 'block' : 'none';
     $('#apiHint').textContent = `“${query}” mövzusu üzrə ${data.pagination?.total ?? data.data?.length ?? 0} nəticə`;
-  } catch (error) { $('#apiHint').textContent = error.message; }
+  } catch (error) { if (error.name !== 'AbortError' && sequence === searchSequence) $('#apiHint').textContent = error.message; }
 }
 async function selectGif(gif, query) {
   const item = { url: gif.url, title: gif.title || query };
@@ -178,11 +204,12 @@ async function selectGif(gif, query) {
     }
   } catch (error) { toast(error.message); }
 }
-function openPicker() {
+function openPicker(options = {}) {
   if (!user) return showAuth('login');
-  commentTarget = null; searchInput.value = ''; results.innerHTML = ''; $('#apiHint').textContent = 'Mövzu yaz və GIF seç.'; $('#moreGifs').style.display = 'none'; pickerModal.classList.remove('hidden'); searchInput.focus();
+  if (!options.preserveCommentTarget) commentTarget = null;
+  searchInput.value = ''; results.innerHTML = ''; $('#apiHint').textContent = 'Mövzu yaz və GIF seç.'; $('#moreGifs').style.display = 'none'; pickerModal.classList.remove('hidden'); searchInput.focus();
 }
-function closePicker() { pickerModal.classList.add('hidden'); commentTarget = null; }
+function closePicker() { pickerModal.classList.add('hidden'); commentTarget = null; searchController?.abort(); }
 $('#openPicker').onclick = $('#topSend').onclick = openPicker;
 $('#emojiBtn').onclick = openPicker;
 $('#closePicker').onclick = closePicker;
@@ -190,11 +217,12 @@ pickerModal.onclick = event => { if (event.target === pickerModal) closePicker()
 $('#topics').querySelectorAll('[data-topic]').forEach(button => button.onclick = () => { searchInput.value = button.dataset.topic; searchGifs(button.dataset.topic, true); });
 searchInput.oninput = () => {
   clearTimeout(searchTimer); const query = searchInput.value.trim();
+  searchController?.abort(); searchSequence++;
   if (!query) { results.innerHTML = ''; $('#apiHint').textContent = 'Mövzu yaz və GIF seç.'; $('#moreGifs').style.display = 'none'; return; }
-  searchTimer = setTimeout(() => searchGifs(query, true), 320);
+  if (query.length < 2) { results.innerHTML = ''; $('#apiHint').textContent = 'Daha dəqiq nəticə üçün yazmağa davam et…'; return; }
+  searchTimer = setTimeout(() => searchGifs(query, true), 90);
 };
 $('#moreGifs').onclick = () => { if (searchPage) searchGifs(lastQuery, false); };
-$('#adultMode').onchange = () => { adultMode = $('#adultMode').checked; localStorage.setItem('loopAdultSearch', String(adultMode)); if (searchInput.value.trim()) searchGifs(searchInput.value.trim(), true); };
 document.querySelectorAll('[data-sort]').forEach(button => button.onclick = () => {
   sortMode = button.dataset.sort; document.querySelectorAll('[data-sort]').forEach(item => item.classList.toggle('active', item === button)); renderFeed();
 });
