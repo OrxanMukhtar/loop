@@ -10,8 +10,9 @@ let sqlClient;
 let schemaReady;
 
 function sql() {
-  if (!process.env.DATABASE_URL) throw Object.assign(new Error('DATABASE_URL qurulmayıb.'), { status: 503 });
-  if (!sqlClient) sqlClient = neon(process.env.DATABASE_URL);
+  const databaseUrl = process.env.DATABASE_URL || process.env.LOOP_DATABASE_URL || process.env.LOOP_DATABASE_URL_UNPOOLED;
+  if (!databaseUrl) throw Object.assign(new Error('Neon bağlantısı qurulmayıb.'), { status: 503 });
+  if (!sqlClient) sqlClient = neon(databaseUrl);
   return sqlClient;
 }
 async function ensureSchema() {
