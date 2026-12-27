@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID, scrypt as scryptCallback, timingSafeEqual, createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { neon } from '@neondatabase/serverless';
-import { put } from '@vercel/blob';
+import { handleUpload } from '@vercel/blob/client';
 
 export const config = { api: { bodyParser: false } };
 const scrypt = promisify(scryptCallback);
@@ -138,11 +138,21 @@ async function handler(req, res) {
     const comment=path.match(/^\/posts\/([a-f0-9-]+)\/comments$/i);
     if(method==='POST'&&comment){const user=await getUser(req);if(!userRequired(user,res))return;const postId=comment[1],input=await readJson(req);if(!validGif(input.url))return send(res,400,{error:'Rəy üçün GIF seç.'});const exists=await sql()`SELECT id FROM loop_posts WHERE id=${postId} LIMIT 1`;if(!exists.length)return send(res,404,{error:'GIF tapılmadı.'});const item={id:randomUUID(),url:input.url,createdAt:Date.now()};await sql()`INSERT INTO loop_comments(id,post_id,url,author_id,created_at) VALUES(${item.id},${postId},${item.url},${user.id},${item.createdAt})`;return send(res,201,{comment:{...item,author:user.nick}});}
     if(method==='POST'&&path==='/uploads/gif'){
-      const user=await getUser(req);if(!userRequired(user,res))return;
-      const type=String(req.headers['content-type']||'').split(';')[0].toLowerCase();if(type!=='image/gif')return send(res,415,{error:'Yalnız GIF faylı qəbul edilir.'});
-      const bytes=await readBody(req,uploadLimit);if(bytes.length<6||!['GIF87a','GIF89a'].includes(bytes.subarray(0,6).toString('ascii')))return send(res,415,{error:'Fayl düzgün GIF deyil.'});
-      if(!process.env.BLOB_READ_WRITE_TOKEN)return send(res,503,{error:'Vercel Blob storage qoşulmayıb.'});
-      const blob=await put(`loop/${randomUUID()}.gif`,bytes,{access:'public',contentType:'image/gif',addRandomSuffix:false});return send(res,201,{url:blob.url});
+      if(!process.env.BLOB_READ_WRITE_TOKEN)return send(res,503,{error:'GIF yaddaşı qoşulmayıb.'});
+      const body=await readJson(req);
+      const webRequest=new Request(`https://${req.headers.host||'localhost'}${req.url}`,{method:'POST',headers:{'content-type':'application/json',cookie:req.headers.cookie||'',origin:req.headers.origin||''},body:JSON.stringify(body)});
+      const result=await handleUpload({
+        body,
+        request:webRequest,
+        onBeforeGenerateToken:async(pathname)=>{
+          const user=await getUser(req);
+          if(!user)throw Object.assign(new Error('Giriş lazımdır.'),{status:401});
+          if(!pathname.startsWith('loop/'))throw Object.assign(new Error('Yalnız LOOP GIF-ləri yükləmək olar.'),{status:400});
+          return {allowedContentTypes:['image/gif'],maximumSizeInBytes:uploadLimit,addRandomSuffix:true,tokenPayload:user.id};
+        },
+        onUploadCompleted:async({blob})=>{if(!validGif(blob.url))throw new Error('Yüklənmiş GIF linki yanlışdır.');}
+      });
+      return send(res,200,result);
     }
     return send(res,404,{error:'API route tapılmadı.'});
   } catch (error) {

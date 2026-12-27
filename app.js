@@ -1,3 +1,5 @@
+import { upload as uploadBlob } from '@vercel/blob/client';
+
 const $ = selector => document.querySelector(selector);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 let user = null, posts = [], sortMode = 'time', commentTarget = null, searchTimer, searchPage = 1, lastQuery = '';
@@ -73,7 +75,7 @@ function renderFeed() {
     if (file.type !== 'image/gif' && !file.name.toLowerCase().endsWith('.gif')) return toast('Yalnız GIF faylı seç.');
     if (file.size > 20 * 1024 * 1024) return toast('GIF 20 MB-dan kiçik olmalıdır.');
     try {
-      const uploaded = await request('/api/uploads/gif', { method: 'POST', headers: { 'Content-Type': 'image/gif' }, body: file });
+      const uploaded = await uploadBlob(`loop/${crypto.randomUUID()}.gif`, file, { access: 'public', handleUploadUrl: '/api/uploads/gif' });
       await request(`/api/posts/${encodeURIComponent(input.dataset.fileComment)}/comments`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: uploaded.url }) });
       await refreshFeed(); toast('Telefon GIF-i rəyə əlavə olundu ✨');
     } catch (error) { toast(error.message); }

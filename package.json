@@ -5,11 +5,17 @@
   "type": "module",
   "scripts": {
     "start": "node server.js",
-    "dev": "node --watch server.js"
+    "dev": "node --watch server.js",
+    "build": "esbuild app.js --bundle --minify --format=iife --outfile=app.bundle.js"
   },
   "dependencies": {
     "@neondatabase/serverless": "^1.2.2",
     "@vercel/blob": "^3.0.1"
   },
-  "engines": { "node": ">=20" }
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
 }
